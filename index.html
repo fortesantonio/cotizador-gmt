@@ -1729,7 +1729,13 @@ function importBackup(file) {
       const keepNext = Math.max(num(state.settings.nextNumber), num(data.settings?.nextNumber));
       state.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}), nextNumber: keepNext || 1 };
       await kvSet('settings', state.settings);
-      for (const q of data.quotes) await quotePut(q);
+      // #23.1 Per quote, the most recently saved version wins (backup or this device)
+      const onDevice = new Map(state.quotes.map((q) => [q.id, q]));
+      for (const q of data.quotes) {
+        const cur = onDevice.get(q.id);
+        if (cur && (cur.updatedAt || '') > (q.updatedAt || '')) continue;
+        await quotePut(q);
+      }
       state.quotes = await quotesGetAll();
       render();
       toast('Respaldo restaurado');
