@@ -120,6 +120,21 @@
   .group-card .row b { flex: 1; }
   .chev { color: var(--muted); font-size: 22px; line-height: 1; }
 
+  /* Suggestions while typing (#28, #31) */
+  .sug { border: 1px solid var(--border); border-radius: 10px; margin-top: 6px; overflow: hidden; background: #fff; }
+  .sug-title { font-size: 12px; color: var(--muted); padding: 6px 10px 2px; }
+  .sug-item {
+    display: block; width: 100%; text-align: left; border: none; border-top: 1px solid var(--border);
+    background: #fff; padding: 10px; color: var(--text);
+  }
+  .sug-item:first-of-type { border-top: none; }
+  .sug-item b { display: block; font-weight: 600; font-size: 15px; }
+  .sug-item span { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
+
+  /* Precios (#30) */
+  .price-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .chart-card svg { display: block; width: 100%; height: auto; }
+
   /* Items */
   .item-head { display: flex; justify-content: space-between; align-items: center; }
   .item-num { font-weight: 600; color: var(--wood); }
@@ -241,7 +256,9 @@ const state = {
     sort: 'newest', view: 'all', clientSort: 'recent', monthSort: 'newest', detail: null,
     lists: { all: { q: '', field: 'all' }, clients: { q: '', field: 'all' }, months: { q: '', field: 'all' } },
     inner: { q: '', field: 'all' }
-  }
+  },
+  prices: { q: '', group: 'full', iva: false, sort: 'recent', detail: null },
+  returnTo: null
 };
 
 function newItem() {
@@ -459,6 +476,7 @@ function render(keepScroll = false) {
     estimate: renderEstimate,
     quote: renderQuote,
     history: renderHistory,
+    prices: renderPrices,
     settings: renderSettings
   };
   const y = window.scrollY;
@@ -500,6 +518,7 @@ function renderHome() {
     <button class="big-btn" data-action="start" data-to="estimate"><span class="ic">🧮</span>Estimar utilidad de pedido</button>
     <button class="big-btn" data-action="start" data-to="quote"><span class="ic">📄</span>Generar cotización</button>
     <button class="big-btn" data-action="go" data-to="history"><span class="ic">🗂️</span>Mis cotizaciones</button>
+    <button class="big-btn" data-action="go" data-to="prices"><span class="ic">💲</span>Precios</button>
     <button class="big-btn" data-action="go" data-to="settings"><span class="ic">⚙️</span>Configuración</button>
   `;
 }
@@ -540,6 +559,7 @@ function renderEstimate() {
       </div>
       <label>Descripción</label>
       <textarea data-scope="item" data-i="${i}" data-f="desc" rows="2" placeholder="Material, producto o servicio, etc.">${esc(it.desc)}</textarea>
+      <div id="sug-item-${i}"></div>
       <div class="grid2">
         <div><label>Cantidad</label><input data-scope="item" data-i="${i}" data-f="qty" value="${esc(it.qty)}" inputmode="decimal" placeholder="0"></div>
         <div><label>Mi costo (c/u)</label><input data-scope="item" data-i="${i}" data-f="cost" value="${esc(it.cost)}" inputmode="decimal" placeholder="0.00"></div>
@@ -608,6 +628,7 @@ function renderQuote() {
       </div>
       <label>Descripción</label>
       <textarea data-scope="item" data-i="${i}" data-f="desc" rows="2" placeholder="Material, producto o servicio, etc.">${esc(it.desc)}</textarea>
+      <div id="sug-item-${i}"></div>
       <label>Medidas</label>
       <textarea data-scope="item" data-i="${i}" data-f="measures" rows="2" placeholder="Grosor, ancho, largo, especificaciones, etc. (opcional)">${esc(it.measures)}</textarea>
       <div class="grid2">
@@ -625,6 +646,7 @@ function renderQuote() {
     ${editBanner()}
     <div class="card">
       ${field('client', 'Cliente', 'Nombre del cliente o empresa')}
+      <div id="sug-client"></div>
       ${field('attn', 'Atención', 'Persona de contacto')}
       ${field('site', 'Obra', 'Nombre o ubicación de la obra')}
       ${field('address', 'Dirección', 'Calle, número, colonia, ciudad etc...')}
@@ -942,19 +964,20 @@ function renderHistory() {
   // A client's or a month's page
   if (sr.detail) {
     const kind = sr.detail.kind;
-    const back = `<button class="btn small" data-action="histBack" style="width:auto;margin-bottom:12px">‹ ${kind === 'client' ? 'Clientes' : 'Meses'}</button>`;
+    const title = kind === 'client' ? 'Clientes' : 'Meses';
     const g = currentGroup();
-    if (!g) return topbar('Mis cotizaciones') + back + `<div class="empty">No hay cotizaciones aquí.</div>`;
+    if (!g) return topbar(title) + `<div class="empty">No hay cotizaciones aquí.</div>`;
     const sub = kind === 'client'
       ? `${plural(g.rows.length, 'cotización', 'cotizaciones')} · última ${shortDate(g.last)}`
       : `${plural(g.rows.length, 'cotización', 'cotizaciones')} · ${plural(g.clientSet.size, 'cliente', 'clientes')}`;
     const sortList = kind === 'client' ? SORT_OPTIONS.filter(([v]) => v !== 'az' && v !== 'za') : SORT_OPTIONS;
-    return topbar('Mis cotizaciones') + back + `
+    return topbar(title) + `
     <div class="card edit-banner">
       <div style="font-size:18px;font-weight:600">${esc(g.name)}</div>
       <div class="muted" style="margin-top:2px">${sub}</div>
       <div class="row" style="margin-top:6px"><span>Total cotizado</span><b>${money(g.total)}</b></div>
     </div>
+    ${kind === 'client' ? `<button class="btn primary" data-action="newForClient" data-key="${esc(key0(g))}" style="margin-bottom:12px">+ Nueva cotización para este cliente</button>` : ''}
     ${searchControlsHtml(sr.inner, sortRow('histSort', sortList, quoteSortFor(kind)),
       kind === 'client' ? SEARCH_FIELDS.filter(([v]) => v !== 'client') : SEARCH_FIELDS)}
     <div id="hist-results">${historyResultsHtml()}</div>`;
@@ -970,6 +993,269 @@ function renderHistory() {
     </div>
     ${searchControlsHtml(sr.lists[sr.view], sortHtml)}
     <div id="hist-results">${historyResultsHtml()}</div>`;
+}
+
+/* =========================================================
+   SUGGESTIONS WHILE TYPING (#28 clients, #31 products)
+   Only suggestions: he can always ignore them and type anything.
+   ========================================================= */
+function key0(g) { return g.key; }
+
+function isNewer(a, b) {
+  return (a.date || '') > (b.date || '') || ((a.date || '') === (b.date || '') && (a.number || 0) > (b.number || 0));
+}
+
+/* Each known client → their most recent saved quote */
+function knownClients() {
+  const map = new Map();
+  for (const q of state.quotes) {
+    if (!String(q.client || '').trim()) continue;
+    const k = clientKey(q.client);
+    const cur = map.get(k);
+    if (!cur || isNewer(q, cur)) map.set(k, q);
+  }
+  return map;
+}
+
+function clientSuggestionsHtml(text) {
+  const tokens = wordsOf(text);
+  if (!tokens.length) return '';
+  const typedKey = clientKey(text);
+  const list = [...knownClients().entries()]
+    .filter(([k, q]) => k !== typedKey && textMatches(q.client, tokens))
+    .sort((a, b) => (isNewer(a[1], b[1]) ? -1 : 1))
+    .slice(0, 5);
+  if (!list.length) return '';
+  return `<div class="sug"><div class="sug-title">Clientes anteriores</div>${list.map(([k, q]) => `
+    <button class="sug-item" data-action="pickClient" data-key="${esc(k)}">
+      <b>${esc(q.client)}</b>
+      <span>${esc([q.site ? 'Obra: ' + q.site : '', 'última: ' + shortDate(q.date)].filter(Boolean).join(' · '))}</span>
+    </button>`).join('')}</div>`;
+}
+
+/* Client details copied into a quote (only into empty fields) */
+const CLIENT_FIELDS = ['attn', 'site', 'address', 'email'];
+
+function fillClient(d, q) {
+  d.client = q.client;
+  for (const f of CLIENT_FIELDS) {
+    if (!String(d[f] || '').trim() && q[f]) d[f] = q[f];
+  }
+}
+
+/* Every priced item in every saved quote */
+function priceRecords() {
+  const recs = [];
+  for (const q of state.quotes) {
+    for (const it of filledItems(q.items || [])) {
+      const price = num(it.price);
+      if (!String(it.desc || '').trim() || price <= 0) continue;
+      recs.push({
+        desc: String(it.desc).trim(), measures: String(it.measures || '').trim(),
+        price, qty: num(it.qty), cost: num(it.cost),
+        date: q.date || '', number: q.number || 0, client: q.client || '', quoteId: q.id
+      });
+    }
+  }
+  return recs;
+}
+
+/* Same product even with different capitals, accents or spaces.
+   group 'full' = description + measures, 'desc' = description only */
+function productKey(desc, measures, group) {
+  const d = wordsOf(desc).join(' ');
+  return group === 'desc' ? d : `${d}|${wordsOf(measures).join(' ')}`;
+}
+
+function productGroups(group) {
+  const map = new Map();
+  for (const r of priceRecords()) {
+    const k = productKey(r.desc, r.measures, group);
+    if (!map.has(k)) map.set(k, { key: k, recs: [] });
+    map.get(k).recs.push(r);
+  }
+  const groups = [...map.values()];
+  for (const g of groups) {
+    g.recs.sort((a, b) => (isNewer(a, b) ? -1 : isNewer(b, a) ? 1 : 0));
+    g.last = g.recs[0];
+    const ps = g.recs.map((r) => r.price);
+    g.min = Math.min(...ps);
+    g.max = Math.max(...ps);
+    g.avg = ps.reduce((a, b) => a + b, 0) / ps.length;
+    g.name = g.last.desc;
+    g.measures = group === 'desc' ? '' : g.last.measures;
+    g.lastCost = (g.recs.find((r) => r.cost > 0) || {}).cost || 0;
+  }
+  return groups;
+}
+
+function productSuggestionsHtml(i, it) {
+  const tokens = wordsOf(it.desc);
+  if (!tokens.length) return '';
+  const current = productKey(it.desc, it.measures, 'full');
+  const list = productGroups('full')
+    .filter((g) => g.key !== current && textMatches(`${g.last.desc} ${g.last.measures}`, tokens))
+    .sort((a, b) => (isNewer(a.last, b.last) ? -1 : 1))
+    .slice(0, 5);
+  if (!list.length) return '';
+  return `<div class="sug"><div class="sug-title">Productos anteriores</div>${list.map((g) => `
+    <button class="sug-item" data-action="pickProduct" data-i="${i}" data-key="${esc(g.key)}">
+      <b>${esc(shorten(g.last.desc, 60))}</b>
+      <span>${esc([g.last.measures ? shorten(g.last.measures, 40) : '', `último: ${money(g.last.price)} (${shortDate(g.last.date)})`].filter(Boolean).join(' · '))}</span>
+    </button>`).join('')}</div>`;
+}
+
+function updateSuggestion(id, html) {
+  const box = document.getElementById(id);
+  if (box) box.innerHTML = html;
+}
+
+/* =========================================================
+   PRECIOS (#30) — price history of every product quoted
+   ========================================================= */
+const PRICE_SORTS = [
+  ['recent', 'Cotizado más reciente'], ['az', 'Producto A → Z'],
+  ['count', 'Más cotizado primero'],
+  ['priceDesc', 'Último precio: mayor a menor'], ['priceAsc', 'Último precio: menor a mayor']
+];
+
+/* Unit price as typed (sin IVA) or with IVA */
+function priceVal(p) {
+  return state.prices.iva ? round2(p * (1 + IVA_RATE)) : p;
+}
+
+function pricesSeg(action, options, current) {
+  return `<div class="seg view-seg">${options.map(([v, l]) =>
+    `<button class="${v === current ? 'on' : ''}" data-action="${action}" data-val="${v}">${l}</button>`).join('')}</div>`;
+}
+
+function filteredProducts() {
+  const P = state.prices;
+  const tokens = wordsOf(P.q);
+  const list = productGroups(P.group)
+    .filter((g) => !tokens.length || g.recs.some((r) => textMatches(`${r.desc} ${r.measures}`, tokens)));
+  const byRecent = (a, b) => (isNewer(a.last, b.last) ? -1 : isNewer(b.last, a.last) ? 1 : 0);
+  const byName = (a, b) => `${a.name} ${a.measures}`.localeCompare(`${b.name} ${b.measures}`, 'es', { sensitivity: 'base' });
+  const cmp = {
+    recent: byRecent,
+    az: (a, b) => byName(a, b) || byRecent(a, b),
+    count: (a, b) => b.recs.length - a.recs.length || byRecent(a, b),
+    priceDesc: (a, b) => b.last.price - a.last.price || byRecent(a, b),
+    priceAsc: (a, b) => a.last.price - b.last.price || byRecent(a, b)
+  }[P.sort] || byRecent;
+  return list.sort(cmp);
+}
+
+function rangeText(min, max) {
+  return min === max ? `Siempre ${money(priceVal(min))}` : `Rango: ${money(priceVal(min))} – ${money(priceVal(max))}`;
+}
+
+function pricesResultsHtml() {
+  const P = state.prices;
+  const list = filteredProducts();
+  const query = P.q.trim();
+  const count = `<div class="result-count">${plural(list.length, 'producto', 'productos')}</div>`;
+  if (!list.length) {
+    return count + `<div class="empty">${query ? `No hay productos con "${esc(query)}".` : 'Aquí aparecerán los precios de los productos que cotices.'}</div>`;
+  }
+  let summary = '';
+  if (query && list.length > 1) {
+    const recs = list.flatMap((g) => g.recs);
+    const ps = recs.map((r) => r.price);
+    summary = `
+    <div class="card edit-banner">
+      <b>Resumen de "${esc(query)}"</b>
+      <div class="muted" style="margin-top:2px">${plural(list.length, 'producto', 'productos')} · ${plural(recs.length, 'vez cotizado', 'veces cotizado')}</div>
+      <div class="row" style="margin-top:4px"><span>${rangeText(Math.min(...ps), Math.max(...ps)).replace('Rango: ', 'Rango ')}</span></div>
+    </div>`;
+  }
+  return count + summary + list.map((g) => `
+    <div class="card group-card" data-action="openProduct" data-key="${esc(g.key)}">
+      <div class="row" style="font-size:16px"><b>${esc(shorten(g.name, 70))}</b><span class="chev">›</span></div>
+      ${g.measures ? `<div class="muted">${esc(shorten(g.measures, 70))}</div>` : ''}
+      <div class="muted" style="margin-top:2px">Cotizado ${plural(g.recs.length, 'vez', 'veces')} · último ${money(priceVal(g.last.price))} (${shortDate(g.last.date)})</div>
+      <div class="row"><span class="muted">${rangeText(g.min, g.max)}</span></div>
+    </div>`).join('');
+}
+
+function updatePricesResults() {
+  const box = document.getElementById('price-results');
+  if (box) box.innerHTML = pricesResultsHtml();
+}
+
+/* #30.2 — simple line chart (no internet needed) */
+function priceChartSvg(recs) {
+  const pts = recs.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+    .sort((a, b) => (isNewer(a, b) ? 1 : isNewer(b, a) ? -1 : 0));
+  if (pts.length < 2) {
+    return '<div class="muted">La gráfica aparece cuando el producto tenga 2 o más cotizaciones.</div>';
+  }
+  const W = 320, H = 180, L = 64, R = 14, T = 14, B = 30;
+  const vals = pts.map((r) => priceVal(r.price));
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) { lo = lo * 0.9; hi = hi * 1.1; }
+  const pad = (hi - lo) * 0.12;
+  lo = Math.max(0, lo - pad); hi += pad;
+  const t = pts.map((r) => Date.parse(`${r.date}T00:00:00`));
+  const t0 = Math.min(...t), t1 = Math.max(...t);
+  const x = (i) => (t1 === t0 ? L + (i / (pts.length - 1)) * (W - L - R) : L + ((t[i] - t0) / (t1 - t0)) * (W - L - R));
+  const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  const path = vals.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const grid = [hi, (hi + lo) / 2, lo].map((v) => `
+      <line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" style="stroke:var(--border)" />
+      <text x="${L - 6}" y="${(y(v) + 3).toFixed(1)}" text-anchor="end" font-size="10" style="fill:var(--muted)">${money(v)}</text>`).join('');
+  const dots = vals.map((v, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.5" style="fill:var(--wood)" />`).join('');
+  return `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfica de precio en el tiempo">
+      ${grid}
+      <path d="${path}" fill="none" stroke-width="2" style="stroke:var(--wood)" />
+      ${dots}
+      <text x="${L}" y="${H - 8}" font-size="10" style="fill:var(--muted)">${shortDate(pts[0].date)}</text>
+      <text x="${W - R}" y="${H - 8}" font-size="10" text-anchor="end" style="fill:var(--muted)">${shortDate(pts[pts.length - 1].date)}</text>
+    </svg>`;
+}
+
+function productDetailHtml() {
+  const P = state.prices;
+  const g = productGroups(P.group).find((x) => x.key === P.detail);
+  if (!g) return '<div class="empty">Este producto ya no tiene cotizaciones.</div>';
+  const metric = (label, v) => `<div class="metric"><div class="l">${label}</div><div class="v">${money(priceVal(v))}</div></div>`;
+  return `
+    <div class="card edit-banner">
+      <div style="font-size:18px;font-weight:600">${esc(g.name)}</div>
+      ${g.measures ? `<div class="muted">${esc(g.measures)}</div>` : ''}
+      <div class="muted" style="margin-top:2px">Cotizado ${plural(g.recs.length, 'vez', 'veces')} · precio unitario ${P.iva ? 'con IVA' : 'sin IVA'}</div>
+    </div>
+    ${pricesSeg('priceIva', [['no', 'Sin IVA'], ['yes', 'Con IVA']], P.iva ? 'yes' : 'no')}
+    <div class="price-metrics">
+      ${metric('Último', g.last.price)}${metric('Promedio', g.avg)}${metric('Más bajo', g.min)}${metric('Más alto', g.max)}
+    </div>
+    <div class="card chart-card">${priceChartSvg(g.recs)}</div>
+    <div class="section-title">Historial</div>
+    ${g.recs.map((r) => `
+    <div class="card group-card" data-action="openQuote" data-id="${r.quoteId}">
+      <div class="row" style="font-size:15px"><b>Folio ${r.number} · ${esc(r.client || 'Sin cliente')}</b><span class="chev">›</span></div>
+      ${P.group === 'desc' && r.measures ? `<div class="muted">${esc(shorten(r.measures, 70))}</div>` : ''}
+      <div class="row"><span class="muted">${shortDate(r.date)} · cantidad ${qtyFmt.format(r.qty)}</span><b>${money(priceVal(r.price))}</b></div>
+    </div>`).join('')}`;
+}
+
+function renderPrices() {
+  const P = state.prices;
+  if (P.detail) return topbar('Precios') + productDetailHtml();
+  return topbar('Precios') + `
+    ${pricesSeg('priceGroup', [['full', 'Con medidas'], ['desc', 'Solo descripción']], P.group)}
+    ${pricesSeg('priceIva', [['no', 'Sin IVA'], ['yes', 'Con IVA']], P.iva ? 'yes' : 'no')}
+    <div class="card">
+      <div class="search-row">
+        <input id="priceSearch" value="${esc(P.q)}" placeholder="Buscar producto o medidas…"
+          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <button class="icon-btn" data-action="clearPriceSearch" aria-label="Borrar búsqueda">✕</button>
+      </div>
+      <div class="filter-row"><span>Ordenar</span><select id="priceSort">${selectOptions(PRICE_SORTS, P.sort)}</select></div>
+      <div class="hint">Precios unitarios de tus cotizaciones guardadas.</div>
+    </div>
+    <div id="price-results">${pricesResultsHtml()}</div>`;
 }
 
 /* ---------- Settings ---------- */
@@ -1158,7 +1444,21 @@ async function goBack() {
     }
     if (choice === 'discard') resetDraft();
   }
-  go('home');
+  // Inside a client / month / product page: up one level, to its list
+  if (state.screen === 'history' && state.search.detail) {
+    state.search.detail = null;
+    render();
+    return;
+  }
+  if (state.screen === 'prices' && state.prices.detail) {
+    state.prices.detail = null;
+    render();
+    return;
+  }
+  // From a quote: back to where it was opened (Mis cotizaciones or Precios), otherwise home
+  const dest = (state.screen === 'quote' || state.screen === 'estimate') && state.returnTo ? state.returnTo : 'home';
+  state.returnTo = null;
+  go(dest);
 }
 
 /* Simple dialog with several buttons; resolves with the chosen value */
@@ -1462,8 +1762,71 @@ app.addEventListener('click', (e) => {
 
   switch (action) {
     case 'go':
+      if (state.screen === 'home') {
+        if (to === 'history') state.search.detail = null;
+        if (to === 'prices') state.prices.detail = null;
+        state.returnTo = null;
+      }
       go(to);
       break;
+    case 'pickClient': {
+      const q = knownClients().get(el.dataset.key);
+      if (!q) break;
+      fillClient(d, q);
+      saveDraftSoon();
+      render(true);
+      toast('Datos del cliente llenados');
+      break;
+    }
+    case 'pickProduct': {
+      const it = d.items[Number(i)];
+      const g = productGroups('full').find((x) => x.key === el.dataset.key);
+      if (!it || !g) break;
+      it.desc = g.last.desc;
+      it.measures = g.last.measures;
+      if (!num(it.price)) { it.price = String(g.last.price); if (it.mode === '%') it.mode = '$'; }
+      if (!num(it.cost) && g.lastCost) it.cost = String(g.lastCost);
+      saveDraftSoon();
+      render(true);
+      break;
+    }
+    case 'newForClient': {
+      const q = knownClients().get(el.dataset.key);
+      if (!q || !okToReplaceDraft()) return;
+      state.draft = newDraft();
+      fillClient(state.draft, q);
+      kvSet('draft', state.draft).catch(console.error);
+      state.returnTo = state.screen;
+      go('quote');
+      toast(`Nueva cotización para ${q.client}`);
+      break;
+    }
+    case 'priceGroup':
+      state.prices.group = el.dataset.val;
+      state.prices.detail = null;
+      kvSet('pricesGroup', state.prices.group).catch(console.error);
+      render(true);
+      break;
+    case 'priceIva':
+      state.prices.iva = el.dataset.val === 'yes';
+      kvSet('pricesIva', state.prices.iva).catch(console.error);
+      render(true);
+      break;
+    case 'openProduct':
+      state.prices.detail = el.dataset.key;
+      render();
+      break;
+    case 'pricesBack':
+      state.prices.detail = null;
+      render();
+      break;
+    case 'clearPriceSearch': {
+      state.prices.q = '';
+      const box = document.getElementById('priceSearch');
+      if (box) { box.value = ''; box.focus(); }
+      updatePricesResults();
+      break;
+    }
     case 'setView':
       state.search.view = el.dataset.view;
       state.search.detail = null;
@@ -1491,9 +1854,11 @@ app.addEventListener('click', (e) => {
       goBack();
       break;
     case 'start':
+      state.returnTo = null;
       startWork(to);
       break;
     case 'continueDraft':
+      state.returnTo = null;
       go('quote');
       break;
     case 'discardDraft':
@@ -1582,10 +1947,12 @@ app.addEventListener('click', (e) => {
       render();
       break;
     case 'openQuote':
-      if (d.id === id) { go('quote'); break; }
-      if (!okToReplaceDraft()) return;
-      state.draft = clone(findQuote());
-      kvSet('draft', state.draft).catch(console.error);
+      if (d.id !== id) {
+        if (!okToReplaceDraft()) return;
+        state.draft = clone(findQuote());
+        kvSet('draft', state.draft).catch(console.error);
+      }
+      state.returnTo = state.screen;
       go('quote');
       break;
     case 'shareSaved':
@@ -1597,6 +1964,7 @@ app.addEventListener('click', (e) => {
       Object.assign(copy, { id: null, number: null, date: todayISO(), createdAt: null, updatedAt: null });
       state.draft = copy;
       kvSet('draft', state.draft).catch(console.error);
+      state.returnTo = state.screen;
       go('quote');
       toast('Copia lista: cambia lo que necesites');
       break;
@@ -1637,18 +2005,25 @@ app.addEventListener('input', (e) => {
     updateHistoryResults();
     return;
   }
+  if (el.id === 'priceSearch') {
+    state.prices.q = el.value;
+    updatePricesResults();
+    return;
+  }
   const f = el.dataset.f;
   if (!f) return;
   const scope = el.dataset.scope;
   if (scope === 'item') {
     const it = state.draft.items[Number(el.dataset.i)];
     it[f] = el.value;
+    if (f === 'desc') updateSuggestion(`sug-item-${el.dataset.i}`, productSuggestionsHtml(Number(el.dataset.i), it));
     if (f === 'pct' || f === 'cost') applyPct(it);
     if (f === 'price' && it.mode === '%') it.mode = '$';
     updateTotals();
     saveDraftSoon();
   } else if (scope === 'draft') {
     state.draft[f] = el.value;
+    if (f === 'client') updateSuggestion('sug-client', clientSuggestionsHtml(el.value));
     if (f === 'disc' || f === 'discReason') updateTotals();
     saveDraftSoon();
   } else if (scope === 'settings') {
@@ -1659,13 +2034,19 @@ app.addEventListener('input', (e) => {
 });
 
 app.addEventListener('keydown', (e) => {
-  if (e.target.id === 'histSearch' && e.key === 'Enter') e.target.blur();
+  if ((e.target.id === 'histSearch' || e.target.id === 'priceSearch') && e.key === 'Enter') e.target.blur();
 });
 
 app.addEventListener('change', (e) => {
   if (e.target.id === 'histField') {
     searchCtx().field = e.target.value;
     updateHistoryResults();
+    return;
+  }
+  if (e.target.id === 'priceSort') {
+    state.prices.sort = e.target.value;
+    kvSet('pricesSort', state.prices.sort).catch(console.error);
+    updatePricesResults();
     return;
   }
   if (e.target.id === 'histMonthSort') {
@@ -1711,6 +2092,11 @@ app.addEventListener('change', (e) => {
     if (CLIENT_SORTS.some(([v]) => v === savedClientSort)) state.search.clientSort = savedClientSort;
     const savedMonthSort = await kvGet('monthSort');
     if (MONTH_SORTS.some(([v]) => v === savedMonthSort)) state.search.monthSort = savedMonthSort;
+    const savedPGroup = await kvGet('pricesGroup');
+    if (savedPGroup === 'full' || savedPGroup === 'desc') state.prices.group = savedPGroup;
+    state.prices.iva = (await kvGet('pricesIva')) === true;
+    const savedPSort = await kvGet('pricesSort');
+    if (PRICE_SORTS.some(([v]) => v === savedPSort)) state.prices.sort = savedPSort;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   } catch (e) {
     console.error(e);
