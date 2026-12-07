@@ -114,6 +114,11 @@
   .filter-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   .filter-row span { font-size: 13px; color: var(--muted); width: 80px; flex-shrink: 0; }
   .result-count { font-size: 13px; color: var(--muted); margin: 4px 2px 10px; }
+  .view-seg { width: 100%; margin-bottom: 12px; }
+  .view-seg button { flex: 1; }
+  .group-card { cursor: pointer; }
+  .group-card .row b { flex: 1; }
+  .chev { color: var(--muted); font-size: 22px; line-height: 1; }
 
   /* Items */
   .item-head { display: flex; justify-content: space-between; align-items: center; }
@@ -232,7 +237,11 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   draft: null,
   quotes: [],
-  search: { q: '', field: 'all', sort: 'newest' }
+  search: {
+    sort: 'newest', view: 'all', clientSort: 'recent', monthSort: 'newest', detail: null,
+    lists: { all: { q: '', field: 'all' }, clients: { q: '', field: 'all' }, months: { q: '', field: 'all' } },
+    inner: { q: '', field: 'all' }
+  }
 };
 
 function newItem() {
@@ -727,21 +736,58 @@ function sortQuotes(list, sort) {
   return list.sort(cmp);
 }
 
-function historyResultsHtml() {
-  const { q: query, field, sort } = state.search;
-  const tokens = wordsOf(query);
+const VIEWS = [['all', 'Todas'], ['clients', 'Clientes'], ['months', 'Meses']];
+const CLIENT_SORTS = [
+  ['recent', 'Actividad más reciente'], ['oldest', 'Actividad más antigua'],
+  ['az', 'Nombre A → Z'], ['za', 'Nombre Z → A'],
+  ['totalDesc', 'Total cotizado: mayor a menor'], ['totalAsc', 'Total cotizado: menor a mayor'],
+  ['count', 'Más cotizaciones primero']
+];
+const MONTH_SORTS = [
+  ['newest', 'Más reciente primero'], ['oldest', 'Más antiguo primero'],
+  ['totalDesc', 'Total cotizado: mayor a menor'], ['totalAsc', 'Total cotizado: menor a mayor'],
+  ['count', 'Más cotizaciones primero']
+];
+
+/* The search box of the screen being shown (each screen has its own) */
+function searchCtx() {
+  const sr = state.search;
+  return sr.detail ? sr.inner : sr.lists[sr.view];
+}
+
+/* Same client even if typed with different capitals, accents or spaces */
+function clientKey(name) {
+  return wordsOf(name).join(' ') || '(sin cliente)';
+}
+
+function monthKey(q) {
+  return (q.date || '').slice(0, 7) || '0000-00';
+}
+
+function monthLabel(key) {
+  const [y, m] = key.split('-').map(Number);
+  if (!m) return 'Sin fecha';
+  const name = MONTHS[m - 1];
+  return `${name[0].toUpperCase()}${name.slice(1)} ${y}`;
+}
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/* Quotes (from a list) that pass a search + "Buscar en" filter */
+function filteredRows(quotes, ctx) {
+  const tokens = wordsOf(ctx.q);
   const rows = [];
-  for (const q of state.quotes) {
-    const hint = matchQuote(q, tokens, field);
+  for (const q of quotes) {
+    const hint = matchQuote(q, tokens, ctx.field);
     if (hint !== null) rows.push({ q, hint, total: calc(q.items, q).total });
   }
-  sortQuotes(rows, sort);
-  const n = rows.length;
-  const count = `<div class="result-count">${n} ${n === 1 ? 'cotización' : 'cotizaciones'}</div>`;
-  if (!n) {
-    return count + `<div class="empty">No hay cotizaciones con "${esc(query.trim())}".</div>`;
-  }
-  return count + rows.map(({ q, hint, total }) => `
+  return rows;
+}
+
+function quoteCardHtml({ q, hint, total }) {
+  return `
     <div class="card">
       <div class="row" style="font-size:16px">
         <b>Folio ${q.number} · ${esc(q.client || 'Sin cliente')}</b>
@@ -754,7 +800,109 @@ function historyResultsHtml() {
         <button class="btn small" data-action="dupQuote" data-id="${q.id}">Duplicar</button>
         <button class="btn small danger" data-action="delQuote" data-id="${q.id}">Eliminar</button>
       </div>
-    </div>`).join('');
+    </div>`;
+}
+
+function noResults(what) {
+  const query = searchCtx().q.trim();
+  return `<div class="empty">No hay ${what}${query ? ` con "${esc(query)}"` : ''}.</div>`;
+}
+
+/* Groups rows by client or month: [{ key, name, rows, total, last, lastNum, clientSet }] */
+function groupRows(rows, kind) {
+  const map = new Map();
+  for (const r of rows) {
+    const key = kind === 'client' ? clientKey(r.q.client) : monthKey(r.q);
+    if (!map.has(key)) map.set(key, { key, rows: [], total: 0, last: '', lastNum: 0, name: '', clientSet: new Set() });
+    const g = map.get(key);
+    g.rows.push(r);
+    g.total = round2(g.total + r.total);
+    g.clientSet.add(clientKey(r.q.client));
+    const d = r.q.date || '';
+    if (d > g.last || (d === g.last && (r.q.number || 0) > g.lastNum)) {
+      g.last = d;
+      g.lastNum = r.q.number || 0;
+      if (kind === 'client') g.name = r.q.client || 'Sin cliente';
+    }
+  }
+  const groups = [...map.values()];
+  for (const g of groups) if (kind === 'month') g.name = monthLabel(g.key);
+  return groups;
+}
+
+function sortGroups(groups, sort, kind) {
+  const recent = (a, b) => b.last.localeCompare(a.last) || b.lastNum - a.lastNum;
+  const byKey = (a, b) => b.key.localeCompare(a.key);
+  const newest = kind === 'month' ? byKey : recent;
+  const byName = (a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
+  const cmp = {
+    recent: newest,
+    newest,
+    oldest: (a, b) => -newest(a, b),
+    az: (a, b) => byName(a, b) || newest(a, b),
+    za: (a, b) => -byName(a, b) || newest(a, b),
+    totalDesc: (a, b) => b.total - a.total || newest(a, b),
+    totalAsc: (a, b) => a.total - b.total || newest(a, b),
+    count: (a, b) => b.rows.length - a.rows.length || newest(a, b)
+  }[sort] || newest;
+  return groups.sort(cmp);
+}
+
+/* Inside a client page, A→Z / Z→A make no sense: fall back to newest */
+function quoteSortFor(kind) {
+  const s = state.search.sort;
+  return kind === 'client' && (s === 'az' || s === 'za') ? 'newest' : s;
+}
+
+function quotesListHtml(rows, kind) {
+  sortQuotes(rows, quoteSortFor(kind));
+  const count = `<div class="result-count">${plural(rows.length, 'cotización', 'cotizaciones')}</div>`;
+  return count + (rows.length ? rows.map(quoteCardHtml).join('') : noResults('cotizaciones'));
+}
+
+function groupCardsHtml(kind) {
+  const sr = state.search;
+  const found = groupRows(filteredRows(state.quotes, searchCtx()), kind);
+  if (kind === 'client') {
+    // Always show a client's name as typed in their most recent quote, whatever the search
+    const full = groupRows(filteredRows(state.quotes, { q: '', field: 'all' }), 'client');
+    for (const g of found) g.name = (full.find((f) => f.key === g.key) || g).name;
+  }
+  const groups = sortGroups(found, kind === 'client' ? sr.clientSort : sr.monthSort, kind);
+  const [one, many] = kind === 'client' ? ['cliente', 'clientes'] : ['mes', 'meses'];
+  const count = `<div class="result-count">${plural(groups.length, one, many)}</div>`;
+  if (!groups.length) return count + noResults(many);
+  return count + groups.map((g) => {
+    const sub = kind === 'client'
+      ? `${plural(g.rows.length, 'cotización', 'cotizaciones')} · última ${shortDate(g.last)}`
+      : `${plural(g.rows.length, 'cotización', 'cotizaciones')} · ${plural(g.clientSet.size, 'cliente', 'clientes')}`;
+    return `
+    <div class="card group-card" data-action="openGroup" data-kind="${kind}" data-key="${esc(g.key)}">
+      <div class="row" style="font-size:16px"><b>${esc(g.name)}</b><span class="chev">›</span></div>
+      <div class="muted">${sub}</div>
+      <div class="row"><span class="muted">Total cotizado</span><b>${money(g.total)}</b></div>
+    </div>`;
+  }).join('');
+}
+
+/* The open client's or month's group, built from ALL quotes */
+function currentGroup() {
+  const { kind, key } = state.search.detail;
+  const all = filteredRows(state.quotes, { q: '', field: 'all' });
+  return groupRows(all, kind).find((g) => g.key === key) || null;
+}
+
+/* The part of the screen that changes while typing */
+function historyResultsHtml() {
+  const sr = state.search;
+  if (sr.detail) {
+    const g = currentGroup();
+    if (!g) return noResults('cotizaciones aquí');
+    return quotesListHtml(filteredRows(g.rows.map((r) => r.q), sr.inner), sr.detail.kind);
+  }
+  if (sr.view === 'clients') return groupCardsHtml('client');
+  if (sr.view === 'months') return groupCardsHtml('month');
+  return quotesListHtml(filteredRows(state.quotes, sr.lists.all), 'all');
 }
 
 /* Refresh only the results, so the search box keeps the keyboard open */
@@ -763,24 +911,64 @@ function updateHistoryResults() {
   if (box) box.innerHTML = historyResultsHtml();
 }
 
+function selectOptions(list, cur) {
+  return list.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
+}
+
+/* Search box + "Buscar en" + "Ordenar" (sortHtml) */
+function searchControlsHtml(ctx, sortHtml, fields = SEARCH_FIELDS) {
+  return `
+    <div class="card">
+      <div class="search-row">
+        <input id="histSearch" value="${esc(ctx.q)}" placeholder="Buscar cliente, obra, producto, folio…"
+          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <button class="icon-btn" data-action="clearSearch" aria-label="Borrar búsqueda">✕</button>
+      </div>
+      <div class="filter-row"><span>Buscar en</span><select id="histField">${selectOptions(fields, ctx.field)}</select></div>
+      ${sortHtml}
+    </div>`;
+}
+
 function renderHistory() {
   if (!state.quotes.length) {
     return topbar('Mis cotizaciones') + `
     <div class="empty">Aquí aparecerán las cotizaciones que guardes.</div>
     <button class="big-btn primary" data-action="start" data-to="quote" style="justify-content:center">Crear cotización</button>`;
   }
-  const { q, field, sort } = state.search;
-  const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
-  return topbar('Mis cotizaciones') + `
-    <div class="card">
-      <div class="search-row">
-        <input id="histSearch" value="${esc(q)}" placeholder="Buscar cliente, obra, producto, folio…"
-          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-        <button class="icon-btn" data-action="clearSearch" aria-label="Borrar búsqueda">✕</button>
-      </div>
-      <div class="filter-row"><span>Buscar en</span><select id="histField">${opts(SEARCH_FIELDS, field)}</select></div>
-      <div class="filter-row"><span>Ordenar</span><select id="histSort">${opts(SORT_OPTIONS, sort)}</select></div>
+  const sr = state.search;
+  const sortRow = (id, list, cur) =>
+    `<div class="filter-row"><span>Ordenar</span><select id="${id}">${selectOptions(list, cur)}</select></div>`;
+
+  // A client's or a month's page
+  if (sr.detail) {
+    const kind = sr.detail.kind;
+    const back = `<button class="btn small" data-action="histBack" style="width:auto;margin-bottom:12px">‹ ${kind === 'client' ? 'Clientes' : 'Meses'}</button>`;
+    const g = currentGroup();
+    if (!g) return topbar('Mis cotizaciones') + back + `<div class="empty">No hay cotizaciones aquí.</div>`;
+    const sub = kind === 'client'
+      ? `${plural(g.rows.length, 'cotización', 'cotizaciones')} · última ${shortDate(g.last)}`
+      : `${plural(g.rows.length, 'cotización', 'cotizaciones')} · ${plural(g.clientSet.size, 'cliente', 'clientes')}`;
+    const sortList = kind === 'client' ? SORT_OPTIONS.filter(([v]) => v !== 'az' && v !== 'za') : SORT_OPTIONS;
+    return topbar('Mis cotizaciones') + back + `
+    <div class="card edit-banner">
+      <div style="font-size:18px;font-weight:600">${esc(g.name)}</div>
+      <div class="muted" style="margin-top:2px">${sub}</div>
+      <div class="row" style="margin-top:6px"><span>Total cotizado</span><b>${money(g.total)}</b></div>
     </div>
+    ${searchControlsHtml(sr.inner, sortRow('histSort', sortList, quoteSortFor(kind)),
+      kind === 'client' ? SEARCH_FIELDS.filter(([v]) => v !== 'client') : SEARCH_FIELDS)}
+    <div id="hist-results">${historyResultsHtml()}</div>`;
+  }
+
+  // Todas / Clientes / Meses
+  const sortHtml = sr.view === 'clients' ? sortRow('histClientSort', CLIENT_SORTS, sr.clientSort)
+    : sr.view === 'months' ? sortRow('histMonthSort', MONTH_SORTS, sr.monthSort)
+    : sortRow('histSort', SORT_OPTIONS, sr.sort);
+  return topbar('Mis cotizaciones') + `
+    <div class="seg view-seg">
+      ${VIEWS.map(([v, l]) => `<button class="${v === sr.view ? 'on' : ''}" data-action="setView" data-view="${v}">${l}</button>`).join('')}
+    </div>
+    ${searchControlsHtml(sr.lists[sr.view], sortHtml)}
     <div id="hist-results">${historyResultsHtml()}</div>`;
 }
 
@@ -1276,8 +1464,24 @@ app.addEventListener('click', (e) => {
     case 'go':
       go(to);
       break;
+    case 'setView':
+      state.search.view = el.dataset.view;
+      state.search.detail = null;
+      kvSet('historyView', state.search.view).catch(console.error);
+      render();
+      break;
+    case 'openGroup':
+      state.search.detail = { kind: el.dataset.kind, key: el.dataset.key };
+      state.search.inner = { ...state.search.lists[state.search.view] };
+      if (el.dataset.kind === 'client' && state.search.inner.field === 'client') state.search.inner.field = 'all';
+      render();
+      break;
+    case 'histBack':
+      state.search.detail = null;
+      render();
+      break;
     case 'clearSearch': {
-      state.search.q = '';
+      searchCtx().q = '';
       const box = document.getElementById('histSearch');
       if (box) { box.value = ''; box.focus(); }
       updateHistoryResults();
@@ -1429,7 +1633,7 @@ app.addEventListener('click', (e) => {
 app.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'histSearch') {
-    state.search.q = el.value;
+    searchCtx().q = el.value;
     updateHistoryResults();
     return;
   }
@@ -1460,7 +1664,19 @@ app.addEventListener('keydown', (e) => {
 
 app.addEventListener('change', (e) => {
   if (e.target.id === 'histField') {
-    state.search.field = e.target.value;
+    searchCtx().field = e.target.value;
+    updateHistoryResults();
+    return;
+  }
+  if (e.target.id === 'histMonthSort') {
+    state.search.monthSort = e.target.value;
+    kvSet('monthSort', state.search.monthSort).catch(console.error);
+    updateHistoryResults();
+    return;
+  }
+  if (e.target.id === 'histClientSort') {
+    state.search.clientSort = e.target.value;
+    kvSet('clientSort', state.search.clientSort).catch(console.error);
     updateHistoryResults();
     return;
   }
@@ -1489,6 +1705,12 @@ app.addEventListener('change', (e) => {
     state.quotes = (await quotesGetAll()) || [];
     const savedSort = await kvGet('historySort');
     if (SORT_OPTIONS.some(([v]) => v === savedSort)) state.search.sort = savedSort;
+    const savedView = await kvGet('historyView');
+    if (VIEWS.some(([v]) => v === savedView)) state.search.view = savedView;
+    const savedClientSort = await kvGet('clientSort');
+    if (CLIENT_SORTS.some(([v]) => v === savedClientSort)) state.search.clientSort = savedClientSort;
+    const savedMonthSort = await kvGet('monthSort');
+    if (MONTH_SORTS.some(([v]) => v === savedMonthSort)) state.search.monthSort = savedMonthSort;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   } catch (e) {
     console.error(e);
