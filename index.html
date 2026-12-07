@@ -105,6 +105,15 @@
   textarea { resize: vertical; min-height: 46px; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
   input:focus, textarea:focus { outline: 2px solid var(--wood); outline-offset: -1px; }
+  select {
+    width: 100%; font-size: 16px; padding: 9px 10px; font-family: inherit; color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; background: #fff;
+  }
+  .search-row { display: flex; gap: 8px; align-items: center; }
+  .search-row input { flex: 1; min-width: 0; }
+  .filter-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .filter-row span { font-size: 13px; color: var(--muted); width: 80px; flex-shrink: 0; }
+  .result-count { font-size: 13px; color: var(--muted); margin: 4px 2px 10px; }
 
   /* Items */
   .item-head { display: flex; justify-content: space-between; align-items: center; }
@@ -222,7 +231,8 @@ const state = {
   screen: 'home',
   settings: { ...DEFAULT_SETTINGS },
   draft: null,
-  quotes: []
+  quotes: [],
+  search: { q: '', field: 'all', sort: 'newest' }
 };
 
 function newItem() {
@@ -643,24 +653,135 @@ function profitLine(t) {
 }
 
 /* ---------- History ---------- */
-function renderHistory() {
-  const list = [...state.quotes].sort((a, b) => (b.number || 0) - (a.number || 0));
-  const body = list.length ? list.map((q) => `
+const SEARCH_FIELDS = [
+  ['all', 'Todo'], ['client', 'Cliente'], ['attn', 'Atención'], ['site', 'Obra'],
+  ['address', 'Dirección'], ['product', 'Producto'], ['notes', 'Notas'], ['folio', 'Folio']
+];
+const SORT_OPTIONS = [
+  ['newest', 'Más reciente primero'], ['oldest', 'Más antigua primero'],
+  ['az', 'Cliente A → Z'], ['za', 'Cliente Z → A'],
+  ['totalDesc', 'Total: mayor a menor'], ['totalAsc', 'Total: menor a mayor']
+];
+
+/* Lowercase, no accents: "José" → "jose" */
+function normText(s) {
+  return String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function wordsOf(s) {
+  return normText(s).split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/* True when every search word matches the START of some word in the text */
+function textMatches(text, tokens) {
+  const words = wordsOf(text);
+  return tokens.every((t) => words.some((w) => w.startsWith(t)));
+}
+
+function shorten(s, n = 50) {
+  const one = String(s).replace(/\s+/g, ' ').trim();
+  return one.length > n ? one.slice(0, n - 1) + '…' : one;
+}
+
+/* Returns null if the quote doesn't match, otherwise the "Coincide: …" text ('' when the match is visible on the card) */
+function matchQuote(q, tokens, field) {
+  if (!tokens.length) return '';
+  const products = filledItems(q.items || []).map((it) => ({
+    text: `${it.desc || ''} ${it.measures || ''}`,
+    label: it.desc || it.measures || ''
+  }));
+  const sources = {
+    client: [{ text: q.client, label: q.client, visible: true }],
+    folio: [{ text: String(q.number ?? ''), label: String(q.number ?? ''), visible: true }],
+    attn: [{ text: q.attn, label: `Atención: ${q.attn}` }],
+    site: [{ text: q.site, label: `Obra: ${q.site}` }],
+    address: [{ text: q.address, label: `Dirección: ${q.address}` }],
+    notes: [{ text: q.notes, label: `Notas: ${q.notes}` }],
+    product: products
+  };
+  const keys = field === 'all' ? ['client', 'folio', 'attn', 'site', 'address', 'notes', 'product'] : [field];
+  const hints = [];
+  for (const t of tokens) {
+    let hit = null;
+    for (const k of keys) {
+      hit = sources[k].find((src) => src.text && textMatches(src.text, [t]));
+      if (hit) break;
+    }
+    if (!hit) return null;
+    if (!hit.visible && !hints.includes(hit.label)) hints.push(hit.label);
+  }
+  return hints.slice(0, 2).map((h) => shorten(h)).join(' · ');
+}
+
+function sortQuotes(list, sort) {
+  const byNewest = (a, b) => (b.q.date || '').localeCompare(a.q.date || '') || (b.q.number || 0) - (a.q.number || 0);
+  const byClient = (a, b) => (a.q.client || '').localeCompare(b.q.client || '', 'es', { sensitivity: 'base' });
+  const cmp = {
+    newest: byNewest,
+    oldest: (a, b) => -byNewest(a, b),
+    az: (a, b) => byClient(a, b) || byNewest(a, b),
+    za: (a, b) => -byClient(a, b) || byNewest(a, b),
+    totalDesc: (a, b) => b.total - a.total || byNewest(a, b),
+    totalAsc: (a, b) => a.total - b.total || byNewest(a, b)
+  }[sort] || byNewest;
+  return list.sort(cmp);
+}
+
+function historyResultsHtml() {
+  const { q: query, field, sort } = state.search;
+  const tokens = wordsOf(query);
+  const rows = [];
+  for (const q of state.quotes) {
+    const hint = matchQuote(q, tokens, field);
+    if (hint !== null) rows.push({ q, hint, total: calc(q.items, q).total });
+  }
+  sortQuotes(rows, sort);
+  const n = rows.length;
+  const count = `<div class="result-count">${n} ${n === 1 ? 'cotización' : 'cotizaciones'}</div>`;
+  if (!n) {
+    return count + `<div class="empty">No hay cotizaciones con "${esc(query.trim())}".</div>`;
+  }
+  return count + rows.map(({ q, hint, total }) => `
     <div class="card">
       <div class="row" style="font-size:16px">
         <b>Folio ${q.number} · ${esc(q.client || 'Sin cliente')}</b>
       </div>
-      <div class="row"><span class="muted">${shortDate(q.date)}</span><b>${money(calc(q.items, q).total)}</b></div>
+      <div class="row"><span class="muted">${shortDate(q.date)}</span><b>${money(total)}</b></div>
+      ${hint ? `<div class="hint">Coincide: ${esc(hint)}</div>` : ''}
       <div class="grid2" style="margin-top:8px">
         <button class="btn small" data-action="openQuote" data-id="${q.id}">Abrir</button>
         <button class="btn small" data-action="shareSaved" data-id="${q.id}">Compartir</button>
         <button class="btn small" data-action="dupQuote" data-id="${q.id}">Duplicar</button>
         <button class="btn small danger" data-action="delQuote" data-id="${q.id}">Eliminar</button>
       </div>
-    </div>`).join('') : `
+    </div>`).join('');
+}
+
+/* Refresh only the results, so the search box keeps the keyboard open */
+function updateHistoryResults() {
+  const box = document.getElementById('hist-results');
+  if (box) box.innerHTML = historyResultsHtml();
+}
+
+function renderHistory() {
+  if (!state.quotes.length) {
+    return topbar('Mis cotizaciones') + `
     <div class="empty">Aquí aparecerán las cotizaciones que guardes.</div>
     <button class="big-btn primary" data-action="start" data-to="quote" style="justify-content:center">Crear cotización</button>`;
-  return topbar('Mis cotizaciones') + body;
+  }
+  const { q, field, sort } = state.search;
+  const opts = (list, cur) => list.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
+  return topbar('Mis cotizaciones') + `
+    <div class="card">
+      <div class="search-row">
+        <input id="histSearch" value="${esc(q)}" placeholder="Buscar cliente, obra, producto, folio…"
+          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        <button class="icon-btn" data-action="clearSearch" aria-label="Borrar búsqueda">✕</button>
+      </div>
+      <div class="filter-row"><span>Buscar en</span><select id="histField">${opts(SEARCH_FIELDS, field)}</select></div>
+      <div class="filter-row"><span>Ordenar</span><select id="histSort">${opts(SORT_OPTIONS, sort)}</select></div>
+    </div>
+    <div id="hist-results">${historyResultsHtml()}</div>`;
 }
 
 /* ---------- Settings ---------- */
@@ -1155,6 +1276,13 @@ app.addEventListener('click', (e) => {
     case 'go':
       go(to);
       break;
+    case 'clearSearch': {
+      state.search.q = '';
+      const box = document.getElementById('histSearch');
+      if (box) { box.value = ''; box.focus(); }
+      updateHistoryResults();
+      break;
+    }
     case 'back':
       goBack();
       break;
@@ -1300,6 +1428,11 @@ app.addEventListener('click', (e) => {
 
 app.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.id === 'histSearch') {
+    state.search.q = el.value;
+    updateHistoryResults();
+    return;
+  }
   const f = el.dataset.f;
   if (!f) return;
   const scope = el.dataset.scope;
@@ -1321,7 +1454,22 @@ app.addEventListener('input', (e) => {
   }
 });
 
+app.addEventListener('keydown', (e) => {
+  if (e.target.id === 'histSearch' && e.key === 'Enter') e.target.blur();
+});
+
 app.addEventListener('change', (e) => {
+  if (e.target.id === 'histField') {
+    state.search.field = e.target.value;
+    updateHistoryResults();
+    return;
+  }
+  if (e.target.id === 'histSort') {
+    state.search.sort = e.target.value;
+    kvSet('historySort', state.search.sort).catch(console.error);
+    updateHistoryResults();
+    return;
+  }
   const file = e.target.files && e.target.files[0];
   if (!file) return;
   if (e.target.id === 'logoInput') loadLogo(file);
@@ -1339,6 +1487,8 @@ app.addEventListener('change', (e) => {
     state.settings = { ...DEFAULT_SETTINGS, ...(saved || {}) };
     state.draft = (await kvGet('draft')) || newDraft();
     state.quotes = (await quotesGetAll()) || [];
+    const savedSort = await kvGet('historySort');
+    if (SORT_OPTIONS.some(([v]) => v === savedSort)) state.search.sort = savedSort;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   } catch (e) {
     console.error(e);
